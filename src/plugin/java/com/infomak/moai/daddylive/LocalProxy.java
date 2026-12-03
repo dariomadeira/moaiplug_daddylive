@@ -708,17 +708,15 @@ public final class LocalProxy implements Runnable {
                         os.flush();
                         headersSent = true;
 
-                        long total = firstLen;
+                        // Streaming directo (buffer fijo de 16 KB): no truncar por
+                        // MAX_BODY_BYTES porque algunos canales emiten segmentos de 50 s
+                        // (>30 MB) y truncar tras anunciar Content-Length rompe ExoPlayer.
                         int n;
                         while ((n = sh.in.read(buf)) != -1) {
                             os.write(buf, 0, n);
-                            total += n;
-                            if (total > Config.MAX_BODY_BYTES) {
-                                break;
-                            }
                         }
                         os.flush();
-                        consumed = (total <= Config.MAX_BODY_BYTES);
+                        consumed = true;
                         return;
                     }
 

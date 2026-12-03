@@ -1,4 +1,4 @@
-# PowerShell build script para moaiplug_daddylive en Windows
+﻿# PowerShell build script para moaiplug_daddylive en Windows
 param(
     [switch]$Verify = $false,
     [int]$Workers = 10,
@@ -11,7 +11,7 @@ $ErrorActionPreference = "Stop"
 $Root = $PSScriptRoot
 if (-not $Root) { $Root = Get-Location }
 
-$Version = "0.6.3"
+$Version = "0.6.4"
 $DataDir = Join-Path $Root "data"
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 

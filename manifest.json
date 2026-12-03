@@ -2,11 +2,11 @@
   "id": "moai_daddylive",
   "tag": "Daddy",
   "nombre": "Moai Daddylive",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "minContrato": 1,
   "maxContrato": 1,
   "clase": "com.infomak.moai.daddylive.DaddylivePlugin",
-  "sha256": "68585cdbe7761be0ffac91bd15a8d1654a6ca6c48b8269966f4fa611e7bbbdfd",
+  "sha256": "7d453822bb80c203679022fa9196858374315794ce3bbfeb4635e002662d2c9b",
   "canalInicial": "31",
   "canales": [
   {

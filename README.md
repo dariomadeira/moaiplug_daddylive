@@ -4,7 +4,7 @@ Plugin del motor moai3 que aporta canales 24/7 de DaddyLive resueltos directamen
 
 - **Tag:** `Daddy`
 - **ID:** `moai_daddylive`
-- **Versión:** `0.6.3`
+- **Versión:** `0.6.4`
 - **Canales:** Catálogo vigente scrapeado de `https://thedaddy.li/24-7-channels.php` (899 canales 24/7).
 - **Fuente principal:** player `cast` (`/cast/stream-{id}.php` → iframe → `_econfig` → HLS firmado ~6 h), con fallback automático a DNS-over-HTTPS (1.1.1.1 / 8.8.8.8) + conexión por IP con SNI/Host cuando el DNS local bloquea `thedaddy.*` o el CDN (v0.6.2).
 - **Respaldo:** API de tvnow247 y, por último, el CDN de dembed con token (`edge.*`), hoy detrás de Cloudflare Turnstile.
