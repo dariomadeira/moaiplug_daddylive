@@ -154,23 +154,28 @@ public final class LocalProxy implements Runnable {
     /** URL de tvnow247 ya resuelta por canal. */
     private static final ConcurrentHashMap<String, String> TVNOW_URLS =
         new ConcurrentHashMap<String, String>();
+    /** Canal activo actualmente en reproducción (para cancelar prefetches al zappear). */
+    private static volatile String activeChannelId = null;
 
     /**
-     * Busca el playlist del canal. El player cast va PRIMERO: es la fuente
-     * directa y ya no depende del DNS del dispositivo (Http cae a DoH cuando
-     * el router rechaza thedaddy.* o el CDN). tvnow247 queda como respaldo y
-     * el CDN con token como último recurso. No espera más allá de [deadline].
+     * Busca el playlist del canal:
+     *   1. Player `cast` (vía directa con HLS firmado ~6 h + DoH Keep-Alive).
+     *   2. Player `wideiptv` (`/player/stream-{id}.php`, rescate para canales sin cast).
+     *   3. API de tvnow247 (respaldo).
+     *   4. CDN de dembed con token (último recurso).
      */
     static PlaylistResult fetchPlaylist(String channelId, long deadline) {
-        // Cast primero: es la fuente directa y, con el fallback DoH de Http,
-        // también funciona cuando el DNS del dispositivo bloquea thedaddy.* y
-        // el CDN. tvnow247 queda como respaldo (desde 2026-12 su API y su
-        // proxy fallan de forma intermitente).
         long castDeadline = Math.min(deadline,
             System.currentTimeMillis() + Config.CAST_BUDGET_MS);
         Upstream cast = fetchCast(channelId, castDeadline);
         if (cast != null) {
             return ok(channelId, mediaPlaylist(cast, deadline));
+        }
+
+        long wideDeadline = Math.min(deadline, System.currentTimeMillis() + 6000L);
+        Upstream wide = fetchWide(channelId, wideDeadline);
+        if (wide != null) {
+            return ok(channelId, mediaPlaylist(wide, deadline));
         }
 
         long tvDeadline = Math.min(deadline,
@@ -185,6 +190,30 @@ public final class LocalProxy implements Runnable {
             return ok(channelId, mediaPlaylist(edge.upstream, deadline));
         }
         return edge;
+    }
+
+    /** Player respaldo `wideiptv.top` (`/player/stream-{id}.php` -> `cdn.hdm1.net`). */
+    private static Upstream fetchWide(String channelId, long deadline) {
+        WideResolver.Source source = WideResolver.cached(channelId);
+        if (source == null) {
+            source = WideResolver.resolve(channelId, deadline);
+            if (source == null) {
+                return null;
+            }
+        }
+        try {
+            Http.Response r = Http.getResponse(source.playlistUrl,
+                refererHeaders(source.referer), true, Config.PLAYLIST_TIMEOUT_MS);
+            if (r.code == 200 && startsWith(r.body, "#EXTM3U")) {
+                return new Upstream(new String(r.body, StandardCharsets.UTF_8),
+                    source.playlistUrl, source.referer);
+            }
+            if (r.code == 401 || r.code == 403 || r.code == 404) {
+                WideResolver.invalidate(channelId);
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     /**
@@ -407,6 +436,28 @@ public final class LocalProxy implements Runnable {
         }
     }
 
+    private static void cancelOtherPrefetches(String channelId) {
+        String prev = activeChannelId;
+        activeChannelId = channelId;
+        if (prev != null && !prev.equals(channelId)) {
+            synchronized (SEGMENTS) {
+                for (Future<byte[]> f : SEGMENTS.values()) {
+                    if (!f.isDone()) {
+                        f.cancel(true);
+                    }
+                }
+                SEGMENTS.clear();
+            }
+        }
+    }
+
+    private static boolean looksLikeRawTs(String url) {
+        if (url == null) return false;
+        int q = url.indexOf('?');
+        String path = (q >= 0 ? url.substring(0, q) : url).toLowerCase(java.util.Locale.US);
+        return path.endsWith(".ts");
+    }
+
     private static void forget(String url) {
         synchronized (SEGMENTS) {
             SEGMENTS.remove(url);
@@ -518,19 +569,29 @@ public final class LocalProxy implements Runnable {
                 return;
             }
 
-            PlaylistResult pr = fetchPlaylist(channelId,
-                System.currentTimeMillis() + Config.RESOLVE_BUDGET_MS);
-            Upstream up = pr.upstream;
-            if (up == null) {
-                Object[] last = LAST_GOOD.get(channelId);
-                if (last != null && System.currentTimeMillis() - (Long) last[1] < Config.STALE_PLAYLIST_MS) {
-                    up = (Upstream) last[0];
+            cancelOtherPrefetches(channelId);
+
+            // Si resolve() acaba de bajar este playlist hace <2.5 s, servirlo al instante
+            // para evitar un segundo viaje al CDN antes del primer cuadro.
+            Upstream up = null;
+            int errCode = 502;
+            Object[] recent = LAST_GOOD.get(channelId);
+            if (recent != null && System.currentTimeMillis() - (Long) recent[1] < 2500L) {
+                up = (Upstream) recent[0];
+            } else {
+                PlaylistResult pr = fetchPlaylist(channelId,
+                    System.currentTimeMillis() + Config.RESOLVE_BUDGET_MS);
+                up = pr.upstream;
+                errCode = pr.errorCode;
+                if (up == null && recent != null
+                        && System.currentTimeMillis() - (Long) recent[1] < Config.STALE_PLAYLIST_MS) {
+                    up = (Upstream) recent[0];
                 }
             }
             if (up == null) {
-                int errCode = (pr.errorCode >= 400 && pr.errorCode < 600) ? pr.errorCode : 502;
-                sendResponse(os, errCode, reason(errCode), "text/plain",
-                    ("Canal fuera de emision (HTTP " + errCode + ")").getBytes(StandardCharsets.UTF_8));
+                int code = (errCode >= 400 && errCode < 600) ? errCode : 502;
+                sendResponse(os, code, reason(code), "text/plain",
+                    ("Canal fuera de emision (HTTP " + code + ")").getBytes(StandardCharsets.UTF_8));
                 return;
             }
 
@@ -553,9 +614,12 @@ public final class LocalProxy implements Runnable {
                 }
             }
 
-            // Precarga de los más nuevos: es lo que el reproductor pide a continuación.
-            for (int i = Math.max(0, segments.size() - Config.PREFETCH_SEGMENTS); i < segments.size(); i++) {
-                segment(segments.get(i), referer);
+            // Solo precargar segmentos enmascarados (.image/.png) que requieren unwrap en RAM;
+            // los .ts puros se entregan en streaming directo (Keep-Alive) sin competir por ancho de banda.
+            if (!segments.isEmpty() && !looksLikeRawTs(segments.get(segments.size() - 1))) {
+                for (int i = Math.max(0, segments.size() - 2); i < segments.size(); i++) {
+                    segment(segments.get(i), referer);
+                }
             }
 
             byte[] outBytes = sb.toString().getBytes(StandardCharsets.UTF_8);
@@ -569,19 +633,142 @@ public final class LocalProxy implements Runnable {
                 return;
             }
 
-            byte[] ts;
             String referer = getParam(path, "ref");
-            try {
-                long wait = (long) Config.SEGMENT_TIMEOUT_MS * (Config.SEGMENT_RETRIES + 1) + 5000L;
-                ts = segment(targetUrl, referer).get(wait, TimeUnit.MILLISECONDS);
-            } catch (Exception e) {
-                forget(targetUrl);
-                Throwable cause = e.getCause() != null ? e.getCause() : e;
-                sendResponse(os, 502, "Bad Gateway", "text/plain",
-                    ("Error segment: " + cause.getMessage()).getBytes(StandardCharsets.UTF_8));
-                return;
+            // Si ya estaba precargado en SEGMENTS, entregarlo directo desde memoria.
+            Future<byte[]> cached;
+            synchronized (SEGMENTS) {
+                cached = SEGMENTS.get(targetUrl);
             }
-            sendResponse(os, 200, "OK", "video/mp2t", ts);
+            if (cached != null) {
+                try {
+                    long wait = (long) Config.SEGMENT_TIMEOUT_MS * (Config.SEGMENT_RETRIES + 1) + 5000L;
+                    byte[] ts = cached.get(wait, TimeUnit.MILLISECONDS);
+                    sendResponse(os, 200, "OK", "video/mp2t", ts);
+                    return;
+                } catch (Exception e) {
+                    forget(targetUrl);
+                }
+            }
+
+            // Streaming directo en el hilo actual (sin bloquearse detrás de prefetches viejos):
+            // si el primer byte es 0x47 (MPEG-TS puro), hace pipe directo a ExoPlayer;
+            // si no (PNG/WebP enmascarado), termina de leer y ejecuta unwrapBytes.
+            streamOrUnwrapSegment(targetUrl, referer, os);
+        }
+
+        private void streamOrUnwrapSegment(String url, String referer, OutputStream os)
+                throws Exception {
+            Map<String, String> headers = new LinkedHashMap<String, String>();
+            headers.put("User-Agent", Config.USER_AGENT);
+            headers.put("Referer", referer != null && referer.length() > 0
+                ? referer : Config.PLAYER_ORIGIN + "/");
+            String origin = originOf(referer);
+            if (origin != null) {
+                headers.put("Origin", origin);
+            }
+
+            String lastErr = null;
+            for (int attempt = 0; attempt <= Config.SEGMENT_RETRIES; attempt++) {
+                Http.StreamHandle sh = null;
+                boolean consumed = false;
+                boolean headersSent = false;
+                try {
+                    sh = Http.openStream(url, headers, Config.SEGMENT_TIMEOUT_MS);
+                    if (sh.code != 200 || sh.in == null) {
+                        lastErr = "HTTP " + sh.code;
+                        sh.finish(false);
+                        sh = null;
+                        if (sh == null && attempt < Config.SEGMENT_RETRIES) {
+                            Thread.sleep(300L * (attempt + 1));
+                        }
+                        continue;
+                    }
+                    byte[] buf = new byte[16384];
+                    int firstLen = sh.in.read(buf);
+                    if (firstLen <= 0) {
+                        lastErr = "segmento vacío";
+                        sh.finish(true);
+                        sh = null;
+                        continue;
+                    }
+
+                    if ((buf[0] & 0xFF) == 0x47) {
+                        // MPEG-TS puro: pipe directo a ExoPlayer con TTFB mínimo.
+                        StringBuilder hdr = new StringBuilder();
+                        hdr.append("HTTP/1.1 200 OK\r\n");
+                        hdr.append("Content-Type: video/mp2t\r\n");
+                        if (sh.contentLength > 0) {
+                            hdr.append("Content-Length: ").append(sh.contentLength).append("\r\n");
+                        }
+                        hdr.append("Access-Control-Allow-Origin: *\r\n");
+                        hdr.append("Cache-Control: no-store\r\n");
+                        hdr.append("Connection: close\r\n\r\n");
+                        os.write(hdr.toString().getBytes(StandardCharsets.UTF_8));
+                        os.write(buf, 0, firstLen);
+                        os.flush();
+                        headersSent = true;
+
+                        long total = firstLen;
+                        int n;
+                        while ((n = sh.in.read(buf)) != -1) {
+                            os.write(buf, 0, n);
+                            total += n;
+                            if (total > Config.MAX_BODY_BYTES) {
+                                break;
+                            }
+                        }
+                        os.flush();
+                        consumed = (total <= Config.MAX_BODY_BYTES);
+                        return;
+                    }
+
+                    // Segmento enmascarado (PNG/WebP): leer completo y desempaquetar.
+                    ByteArrayOutputStream raw = new ByteArrayOutputStream(
+                        sh.contentLength > 0 && sh.contentLength < Config.MAX_BODY_BYTES
+                            ? (int) sh.contentLength : 65536);
+                    raw.write(buf, 0, firstLen);
+                    int n;
+                    while ((n = sh.in.read(buf)) != -1) {
+                        raw.write(buf, 0, n);
+                        if (raw.size() > Config.MAX_BODY_BYTES) {
+                            break;
+                        }
+                    }
+                    consumed = (raw.size() <= Config.MAX_BODY_BYTES);
+                    sh.finish(consumed);
+                    sh = null;
+
+                    byte[] ts;
+                    synchronized (UNWRAP_LOCK) {
+                        ts = unwrapBytes(raw.toByteArray());
+                    }
+                    if (ts != null && ts.length >= 188 && (ts[0] & 0xFF) == 0x47) {
+                        sendResponse(os, 200, "OK", "video/mp2t", ts);
+                        return;
+                    }
+                    lastErr = "segmento no MPEG-TS (" + raw.size() + " bytes)";
+                } catch (Exception e) {
+                    if (headersSent) {
+                        // Ya se enviaron datos al cliente (p. ej. ExoPlayer cerró el socket al cambiar canal).
+                        return;
+                    }
+                    lastErr = e.getMessage();
+                } finally {
+                    if (sh != null) {
+                        sh.finish(consumed);
+                    }
+                }
+                if (attempt < Config.SEGMENT_RETRIES) {
+                    try {
+                        Thread.sleep(300L * (attempt + 1));
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+            sendResponse(os, 502, "Bad Gateway", "text/plain",
+                ("Error segment: " + (lastErr != null ? lastErr : "fallo")).getBytes(StandardCharsets.UTF_8));
         }
 
         private void sendResponse(OutputStream os, int code, String reasonPhrase,

@@ -124,6 +124,9 @@ final class CastResolver {
                     System.err.println("[Cast] canal " + channelId + " -> " + host(s.playlistUrl));
                     return s;
                 }
+                // El dominio respondió con normalidad pero el canal no tiene stream cast;
+                // no repetir en alias (.pk -> 301 a .li) para no duplicar la espera.
+                break;
             } catch (Exception e) {
                 lastError = e.getMessage();
                 BASE_BACKOFF.put(base, System.currentTimeMillis() + Config.BASE_BACKOFF_MS);

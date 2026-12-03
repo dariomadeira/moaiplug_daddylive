@@ -87,6 +87,85 @@ final class Http {
         return getResponse(url, headers, readBody, Config.READ_TIMEOUT_MS);
     }
 
+    /** Stream HTTP abierto para pipe directo (soporta DNS normal y DoH Keep-Alive). */
+    static final class StreamHandle {
+        final int code;
+        final long contentLength;
+        final InputStream in;
+        private final HttpURLConnection httpConn;
+        private final Doh.StreamResponse dohResp;
+
+        StreamHandle(int code, long contentLength, InputStream in,
+            HttpURLConnection httpConn, Doh.StreamResponse dohResp) {
+            this.code = code;
+            this.contentLength = contentLength;
+            this.in = in;
+            this.httpConn = httpConn;
+            this.dohResp = dohResp;
+        }
+
+        void finish(boolean fullyConsumed) {
+            if (dohResp != null) {
+                dohResp.finish(fullyConsumed);
+                return;
+            }
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Exception ignored) {
+                }
+            }
+            if (httpConn != null && !fullyConsumed) {
+                httpConn.disconnect();
+            }
+        }
+    }
+
+    /** Abre un GET en streaming (sin cargar todo el cuerpo en RAM). */
+    static StreamHandle openStream(String url, Map<String, String> headers,
+        int readTimeoutMs) throws IOException {
+        if (Doh.hasCachedIp(url)) {
+            Doh.StreamResponse sr = Doh.openStream(url, headers, readTimeoutMs);
+            return new StreamHandle(sr.code, sr.contentLength, sr.bodyStream, null, sr);
+        }
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            if (conn instanceof HttpsURLConnection && TRUST_ALL_SSL != null) {
+                HttpsURLConnection sconn = (HttpsURLConnection) conn;
+                sconn.setSSLSocketFactory(TRUST_ALL_SSL);
+                sconn.setHostnameVerifier(TRUST_ALL_HOSTS);
+            }
+            conn.setConnectTimeout(Config.CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(readTimeoutMs > 0 ? readTimeoutMs : Config.READ_TIMEOUT_MS);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", Config.USER_AGENT);
+            conn.setRequestProperty("Accept", "*/*");
+            conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+            if (headers != null) {
+                for (Map.Entry<String, String> e : headers.entrySet()) {
+                    conn.setRequestProperty(e.getKey(), e.getValue());
+                }
+            }
+            conn.connect();
+            int code = conn.getResponseCode();
+            long len = parseContentLength(conn);
+            InputStream in = code >= 200 && code < 300
+                ? conn.getInputStream()
+                : conn.getErrorStream();
+            return new StreamHandle(code, len, in, conn, null);
+        } catch (IOException e) {
+            if (conn != null) {
+                conn.disconnect();
+            }
+            if (Doh.isDnsFailure(e)) {
+                Doh.StreamResponse sr = Doh.openStream(url, headers, readTimeoutMs);
+                return new StreamHandle(sr.code, sr.contentLength, sr.bodyStream, null, sr);
+            }
+            throw e;
+        }
+    }
+
     /** Igual que {@link #getResponse(String, Map, boolean)} pero con read timeout propio. */
     static Response getResponse(String url, Map<String, String> headers, boolean readBody,
         int readTimeoutMs) {
@@ -148,6 +227,17 @@ final class Http {
                 conn.disconnect();
             }
         }
+    }
+
+    private static long parseContentLength(HttpURLConnection conn) {
+        String raw = conn.getHeaderField("Content-Length");
+        if (raw != null) {
+            try {
+                return Long.parseLong(raw.trim());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return conn.getContentLength();
     }
 
     private static String headersToString(HttpURLConnection conn) {
