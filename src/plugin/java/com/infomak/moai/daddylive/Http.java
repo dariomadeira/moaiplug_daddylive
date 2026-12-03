@@ -51,6 +51,16 @@ final class Http {
     private Http() {
     }
 
+    /** Fábrica TLS que acepta cualquier certificado (la usan Http y Doh). */
+    static SSLSocketFactory trustAllSsl() {
+        return TRUST_ALL_SSL;
+    }
+
+    /** Verificador que acepta cualquier hostname (solo lo usa el DoH por IP). */
+    static HostnameVerifier trustAllHosts() {
+        return TRUST_ALL_HOSTS;
+    }
+
     static final class Response {
         final int code;
         final String headers;
@@ -80,6 +90,11 @@ final class Http {
     /** Igual que {@link #getResponse(String, Map, boolean)} pero con read timeout propio. */
     static Response getResponse(String url, Map<String, String> headers, boolean readBody,
         int readTimeoutMs) {
+        // Si este host ya falló en el DNS del sistema y tiene IP en caché DoH,
+        // ir directo por DoH sin volver a esperar otro rechazo del router.
+        if (Doh.hasCachedIp(url)) {
+            return Doh.getResponse(url, headers, readBody, readTimeoutMs);
+        }
         HttpURLConnection conn = null;
         boolean reusable = false;
         try {
@@ -115,6 +130,15 @@ final class Http {
             reusable = readBody;
             return response;
         } catch (IOException e) {
+            // DNS del router bloqueado (p. ej. "Query refused"): se resuelve
+            // por DNS-over-HTTPS y se conecta por IP manteniendo SNI/Host.
+            if (Doh.isDnsFailure(e)) {
+                try {
+                    return Doh.getResponse(url, headers, readBody, readTimeoutMs);
+                } catch (RuntimeException dohError) {
+                    e.addSuppressed(dohError);
+                }
+            }
             throw new IllegalStateException("Error HTTP en " + url + ": "
                 + e.getMessage(), e);
         } finally {

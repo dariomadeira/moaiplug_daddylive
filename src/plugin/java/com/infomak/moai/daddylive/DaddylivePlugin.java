@@ -151,7 +151,7 @@ public final class DaddylivePlugin implements IPlugin {
             String segUrl = newest.startsWith("http") ? newest
                 : r.getUrl().substring(0, r.getUrl().lastIndexOf('/') + 1) + newest;
             Http.Response seg = Http.getResponse(segUrl, unmodifiable(r.getHeaders()),
-                true);
+                true, Config.SEGMENT_TIMEOUT_MS);
             boolean isMpegTs = seg.body != null && seg.body.length > 0 && (seg.body[0] & 0xFF) == 0x47;
             System.out.println("  segmento " + seg.code + " (bytes: "
                 + (seg.body != null ? seg.body.length : 0) + ", 0x47 sync byte: " + isMpegTs + ") -> "

@@ -3,14 +3,15 @@ param(
     [switch]$Verify = $false,
     [int]$Workers = 10,
     [int]$Timeout = 20,
-    [switch]$ForceVerify = $false
+    [switch]$ForceVerify = $false,
+    [switch]$SkipCatalog = $false
 )
 
 $ErrorActionPreference = "Stop"
 $Root = $PSScriptRoot
 if (-not $Root) { $Root = Get-Location }
 
-$Version = "0.6.1"
+$Version = "0.6.2"
 $DataDir = Join-Path $Root "data"
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 
@@ -117,16 +118,24 @@ if ($Verify -or ($ForceVerify)) {
     }
 }
 
-if ((Test-Path $VerifiedOnlineJson) -and ((Get-Item $VerifiedOnlineJson).Length -gt 10)) {
-    Write-Host ">> Usando canales online verificados existentes ($VerifiedOnlineJson)..." -ForegroundColor Cyan
-    & $PythonCmd @PythonArgs (Join-Path $Root "scripts\build_catalog.py") --out $CanalesJson --online-only $VerifiedOnlineJson
+if ($SkipCatalog) {
+    if (-not (Test-Path $CanalesJson)) {
+        Write-Error "ERROR: -SkipCatalog indicado pero no existe $CanalesJson"
+        exit 1
+    }
+    Write-Host ">> Reutilizando catálogo existente ($CanalesJson) sin consultar la web..." -ForegroundColor Cyan
 } else {
-    Write-Host ">> Generando catálogo desde la grilla web (sin filtro online)..." -ForegroundColor Yellow
-    & $PythonCmd @PythonArgs (Join-Path $Root "scripts\build_catalog.py") --out $CanalesJson
-}
+    if ((Test-Path $VerifiedOnlineJson) -and ((Get-Item $VerifiedOnlineJson).Length -gt 10)) {
+        Write-Host ">> Usando canales online verificados existentes ($VerifiedOnlineJson)..." -ForegroundColor Cyan
+        & $PythonCmd @PythonArgs (Join-Path $Root "scripts\build_catalog.py") --out $CanalesJson --online-only $VerifiedOnlineJson
+    } else {
+        Write-Host ">> Generando catálogo desde la grilla web (sin filtro online)..." -ForegroundColor Yellow
+        & $PythonCmd @PythonArgs (Join-Path $Root "scripts\build_catalog.py") --out $CanalesJson
+    }
 
-Write-Host ">> Enriqueciendo canales con logos..." -ForegroundColor Cyan
-& $PythonCmd @PythonArgs (Join-Path $Root "scripts\generate_logos.py") --input $CanalesJson --output $CanalesJson
+    Write-Host ">> Enriqueciendo canales con logos..." -ForegroundColor Cyan
+    & $PythonCmd @PythonArgs (Join-Path $Root "scripts\generate_logos.py") --input $CanalesJson --output $CanalesJson
+}
 
 $CanalesRaw = Get-Content $CanalesJson -Raw -Encoding UTF8
 $CanalInicial = (& $PythonCmd @PythonArgs -c "import json,sys;print(json.load(open(sys.argv[1],encoding='utf-8'))[0]['id'])" $CanalesJson).Trim()

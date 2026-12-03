@@ -14,11 +14,12 @@ final class Config {
     /**
      * Dominios de la web de DaddyLive (rotan). El player `cast` se busca en
      * todos en orden; el primero que responde queda como fuente del canal.
-     * Vistos en vivo el 2026-11-21: thedaddy.pk y thedaddy.li.
+     * Vistos en vivo el 2026-11-21: thedaddy.pk y thedaddy.li. Desde
+     * 2026-12-02 el dominio vigente es thedaddy.li (.pk responde 301).
      */
     static final String[] DLHD_BASES = {
-        "https://thedaddy.pk",
         "https://thedaddy.li",
+        "https://thedaddy.pk",
     };
 
     /**
@@ -53,13 +54,13 @@ final class Config {
     static final String PLAYER_ORIGIN = "https://dembed.st";
 
     /** Web que embebe el player: Referer de la página del player. */
-    static final String SITE_ORIGIN = "https://thedaddy.pk";
+    static final String SITE_ORIGIN = "https://thedaddy.li";
 
     /**
      * Catálogo 24/7. La web dejó de exponer /api/channels: ahora el listado
      * viaja en la grilla de 24-7-channels.php (enlaces a watch.php?id=N).
      */
-    static final String CATALOG_PAGE = "https://thedaddy.pk/24-7-channels.php";
+    static final String CATALOG_PAGE = "https://thedaddy.li/24-7-channels.php";
 
     /**
      * Respaldo: API de tvnow247 que resuelve el mismo id numérico y devuelve
@@ -131,7 +132,7 @@ final class Config {
     static final String PLUGIN_ID = "moai_daddylive";
     static final String PLUGIN_TAG = "Daddy";
     static final String PLUGIN_NOMBRE = "Moai Daddylive";
-    static final String PLUGIN_VERSION = "0.6.1";
+    static final String PLUGIN_VERSION = "0.6.2";
     static final String PLUGIN_CLASE = "com.infomak.moai.daddylive.DaddylivePlugin";
 
     private Config() {
